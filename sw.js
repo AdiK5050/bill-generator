@@ -1,6 +1,6 @@
 // Service worker: caches the app shell so the app works offline after the first load.
 // Bump CACHE_VERSION whenever any file in APP_SHELL changes.
-const CACHE_VERSION = 'v24';
+const CACHE_VERSION = 'v31';
 const CACHE_NAME = `bill-generator-${CACHE_VERSION}`;
 
 const APP_SHELL = [
@@ -13,6 +13,7 @@ const APP_SHELL = [
   'icons/icon-512.png',
   'js/vendor/purify.min.js',
   'js/app.js',
+  'js/bills.js',
   'js/version.js',
   'js/library.js',
   'js/settings.js',
@@ -32,6 +33,7 @@ const APP_SHELL = [
   'js/sync/sync.js',
   'js/ui/ai-panel.js',
   'js/ui/bill-view.js',
+  'js/ui/bill-viewer.js',
   'js/ui/dom.js',
   'js/ui/form.js',
   'js/ui/history-view.js',

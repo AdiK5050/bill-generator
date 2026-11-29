@@ -6,6 +6,7 @@ import { buildDisplayData, renderBill, todayIso, loadTemplate } from '../engine/
 import { listTemplates, getTemplate, DEFAULT_TEMPLATE_ID } from '../library.js';
 import { getSettings, getProfile, saveProfile, formatInvoiceNumber, claimInvoiceNumber } from '../settings.js';
 import { getLocal, setLocal, putRecord, getRecord } from '../storage.js';
+import { isDraft, finalizeBill, BILL_STATUS } from '../bills.js';
 
 const state = {
   billId: null,
@@ -18,8 +19,11 @@ const state = {
 
 let els = null;
 let preview = null;
+let hooks = {};
 
-export async function initBillView(root) {
+/** hooks.onFinalized(id): a bill was just made final; show it read-only and print it. */
+export async function initBillView(root, { onFinalized } = {}) {
+  hooks = { onFinalized };
   els = {
     root,
     select: h('select', { class: 'input', id: 'template-select', 'aria-label': 'Template' }),
@@ -38,8 +42,20 @@ export async function initBillView(root) {
     h('span', { class: 'spacer' }),
     els.status,
     h('button', { type: 'button', class: 'btn', text: 'New bill', onclick: () => newBill() }),
-    h('button', { type: 'button', class: 'btn', text: 'Save', onclick: () => saveBill() }),
-    h('button', { type: 'button', class: 'btn primary', text: 'Print / PDF', onclick: () => printBill() }),
+    h('button', {
+      type: 'button',
+      class: 'btn',
+      text: 'Save draft',
+      title: 'Save to finish later. Drafts can still be edited.',
+      onclick: () => saveBill(),
+    }),
+    h('button', {
+      type: 'button',
+      class: 'btn primary',
+      text: 'Print / PDF',
+      title: 'Make the bill final, then print it or save it as PDF',
+      onclick: () => printBill(),
+    }),
   );
 
   const formTab = h('button', {
@@ -86,7 +102,9 @@ export async function initBillView(root) {
 
   await refreshTemplateList();
   const draft = await getLocal('draft');
-  if (draft && draft.input) {
+  // The open bill may have been made final meanwhile (here or on another device).
+  const draftBill = draft?.billId ? await getRecord('bills', draft.billId) : null;
+  if (draft && draft.input && (!draft.billId || !draftBill || isDraft(draftBill))) {
     Object.assign(state, {
       billId: draft.billId || null,
       templateId: draft.templateId || DEFAULT_TEMPLATE_ID,
@@ -257,6 +275,10 @@ export async function openBill(id, { duplicate = false } = {}) {
     toast('Bill not found.', { error: true });
     return;
   }
+  if (!duplicate && !isDraft(rec)) {
+    toast('This bill is final and opens read-only. Use Copy to new bill to change it.', { error: true });
+    return;
+  }
   state.settings = await getSettings();
   state.input = structuredClone(rec.input);
   state.templateId = rec.templateId;
@@ -285,7 +307,7 @@ export async function openBill(id, { duplicate = false } = {}) {
   rebuildForm();
   updatePreview();
   state.dirtySinceSave = duplicate;
-  setStatus(duplicate ? 'Copy, not saved' : `Saved bill ${rec.summary?.invoiceNumber || ''}`);
+  setStatus(duplicate ? 'Copy, not saved' : `Draft ${rec.summary?.invoiceNumber || ''}`);
   saveDraft();
 }
 
@@ -298,9 +320,14 @@ export async function saveBill({ quiet = false } = {}) {
     const display = buildDisplayData(state.template.parsed, state.input, settings);
     const v = state.input.values;
     const existing = state.billId ? await getRecord('bills', state.billId) : null;
+    if (existing && !isDraft(existing)) {
+      // A final bill is never changed. Should not happen (final bills do not open here).
+      throw new Error('this bill is final. Copy it to a new bill to make changes.');
+    }
     const rec = await putRecord('bills', {
       ...(existing || {}),
       id: state.billId || undefined,
+      status: BILL_STATUS.DRAFT,
       templateId: state.templateId,
       templateName: state.template.name,
       // Snapshot of the sanitized template, so reprints match even if the template changes later.
@@ -316,11 +343,11 @@ export async function saveBill({ quiet = false } = {}) {
     });
     state.billId = rec.id;
     state.dirtySinceSave = false;
-    setStatus(`Saved bill ${rec.summary.invoiceNumber}`);
+    setStatus(`Draft ${rec.summary.invoiceNumber} saved`);
     saveDraft();
     rebuildForm();
     updatePreview();
-    if (!quiet) toast('Bill saved.');
+    if (!quiet) toast('Draft saved. You can keep editing it until you print it.');
     return rec;
   } catch (e) {
     toast(`Could not save: ${e.message}`, { error: true });
@@ -328,17 +355,28 @@ export async function saveBill({ quiet = false } = {}) {
   }
 }
 
+/**
+ * Print / PDF: make the bill final (after asking), store it exactly as it is now, start a new
+ * bill here, and hand the final bill to the read-only viewer, which prints it.
+ */
 export async function printBill() {
-  if (state.dirtySinceSave || !state.billId) await saveBill({ quiet: true });
-  // Make sure the latest render is loaded before printing.
-  await new Promise((resolve) => {
-    preview.frame.addEventListener('load', resolve, { once: true });
-    preview.show(currentHtml(), state.template.parsed.pageSize);
-  });
+  const number = state.input.values.invoice_number;
+  const ok = await confirmDialog(
+    'Make this bill final?',
+    `Printing or saving as PDF makes ${number ? `bill ${number}` : 'this bill'} final. After that it cannot be edited; to change it, copy it to a new bill.`,
+    { okLabel: 'Make final and print' },
+  );
+  if (!ok) return;
+  const rec = await saveBill({ quiet: true });
+  if (!rec) return;
   try {
-    await preview.print();
+    // currentHtml() is the bill exactly as shown; the invoice number was claimed by saveBill.
+    const final = await finalizeBill(rec.id, currentHtml());
+    await newBill({ confirm: false });
+    toast(`Bill ${final.summary?.invoiceNumber || ''} is final. Find it in History.`);
+    await hooks.onFinalized?.(final.id);
   } catch (e) {
-    toast(`Printing failed: ${e.message}`, { error: true });
+    toast(`Could not make the bill final: ${e.message}`, { error: true });
   }
 }
 
@@ -365,6 +403,15 @@ export async function useTemplate(id) {
 
 /** Called when data changes elsewhere (sync, settings). */
 export async function onExternalChange() {
+  if (state.billId) {
+    const rec = await getRecord('bills', state.billId);
+    if (rec && !isDraft(rec)) {
+      // Made final (or cancelled) on another device: it can no longer be edited here.
+      await newBill({ confirm: false });
+      toast(`Bill ${rec.summary?.invoiceNumber || ''} was made final on another device. Started a new bill.`);
+      return;
+    }
+  }
   state.settings = await getSettings();
   await refreshTemplateList();
   if (!state.template?.fromSnapshot) {

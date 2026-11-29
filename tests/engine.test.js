@@ -1,6 +1,7 @@
 import * as E from '../js/engine/index.js';
 import { withMetaBlock } from '../js/library.js';
 import { runAiTests } from './ai.test.js';
+import { runBillTests } from './bills.test.js';
 const results = [];
 const t = (name, fn) => {
   try {
@@ -158,6 +159,27 @@ t('fixed page sizes are unchanged', () => {
     ok(!/auto/.test(tpl.html), `no auto added for ${rule}`);
     eq(tpl.report.warnings, [], rule);
   }
+});
+t('transparent in gradients is replaced and reported', () => {
+  const tpl = E.loadTemplate(
+    `<html><head><style>.rows { background: linear-gradient(to right, transparent 10px, #ccc 10px, #ccc 11px, transparent 11px), repeating-linear-gradient(to bottom, rgba(0,0,0,0) 0, #eee 40px); border-color: transparent; }</style></head><body><div class="rows" style="background: linear-gradient(transparent, red)">{{grand_total}}</div></body></html>`,
+  );
+  ok(!/gradient\([^;]*transparent/i.test(tpl.html), tpl.html);
+  ok(!/gradient\([^;]*rgba\(0, 0, 0, 0\)/i.test(tpl.html), 'rgba(0,0,0,0) replaced');
+  ok(/border-color: transparent/.test(tpl.html), 'transparent outside gradients is left alone');
+  ok((tpl.html.match(/rgba\(255, 255, 255, 0\)/g) || []).length >= 4, 'see-through white used');
+  eq(tpl.report.warnings.filter((w) => w.includes('gradient')).length, 1, 'one warning');
+  // Stored copies are filtered again on load: still no transparent, still one warning.
+  const again = E.loadTemplate(tpl.html);
+  ok(!/gradient\([^;]*transparent/i.test(again.html), 'stable');
+  eq(again.report.warnings.length, 0, 'nothing left to warn about');
+});
+t('gradients without transparent are untouched', () => {
+  const tpl = E.loadTemplate(
+    `<html><head><style>.a { background: linear-gradient(to right, #fbf5ea 10px, #ccc 10px); }</style></head><body>{{grand_total}}</body></html>`,
+  );
+  eq(tpl.report.warnings, []);
+  ok(/linear-gradient\(to right, rgb\(251, 245, 234\) 10px/.test(tpl.html) || /#fbf5ea/.test(tpl.html), tpl.html);
 });
 t('invalid page sizes are reported', () => {
   for (const bad of ['A4 auto', '80mm auto landscape', 'banana']) {
@@ -326,4 +348,5 @@ for (const name of ['classic', 'modern', 'gst-invoice', 'thermal-receipt']) {
   });
 }
 results.push(...(await runAiTests()));
+results.push(...(await runBillTests()));
 document.getElementById('out').textContent = 'DONE\n' + results.map((r) => r.join(' :: ')).join('\n');

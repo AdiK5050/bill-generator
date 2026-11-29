@@ -6,6 +6,10 @@ Use it as a **guest** (data stays on the device) or **sign in to your own sync s
 
 To make your own templates, open the template guide in the app (Templates > the template guide), or [docs/template-guide.html](docs/template-guide.html). It includes a live playground.
 
+## Drafts and final bills
+
+**Save draft** keeps a bill to finish later; drafts can be edited and deleted. **Print / PDF** makes a bill final: it is stored exactly as it was issued and opens read-only from History, where it can be printed again, saved as PDF or copied to a new bill. A final bill is never edited or deleted. If it was issued by mistake, it can be cancelled with a reason; it stays in History marked CANCELLED, and its number is not reused.
+
 ## AI assistant
 
 The template editor has an optional AI assistant that creates or changes templates from a plain description ("add a vehicle number under the date", "make the header dark green"). Each user brings their own API key, for Claude (Anthropic) or Gemini (Google), in Settings > AI assistant. The browser calls the provider directly, so usage is billed to that user's account.

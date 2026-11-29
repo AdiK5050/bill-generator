@@ -465,6 +465,12 @@ h1 { color: var(--accent); }</code></pre>
             <code>data:</code> URI in <code>@font-face</code>. Fonts from the internet do not load. Inline SVG drawings
             work well for logos and icons.
           </p>
+          <p>
+            In gradients, use the real background colour instead of <code>transparent</code>, for example
+            <code>linear-gradient(to right, var(--page) 360px, #ccc 360px)</code>. Safari on iPhone can print
+            transparent parts of a gradient as solid black. The app draws them as see-through white to avoid that, and
+            the upload report mentions it.
+          </p>
         </section>
 
         <!-- Page size -->

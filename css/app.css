@@ -381,6 +381,15 @@ select.input {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.badge.danger {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.badge.muted-badge {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
 
 /* Mobile browsers paint their own grey tap highlight, which can linger on a tapped button.
    Use a short pressed state instead. */
@@ -640,6 +649,61 @@ select.input {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+.history-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.history-row.cancelled .history-total {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+/* ---------- Final bill viewer ---------- */
+.modal.viewer {
+  width: min(1000px, calc(100vw - 32px));
+  height: calc(100vh - 48px);
+  height: calc(100dvh - 48px);
+  max-height: none;
+  padding: 16px 20px 20px;
+}
+.modal.viewer[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.viewer-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.viewer-details,
+.viewer-note,
+.viewer-hint {
+  margin: 0;
+}
+.viewer-hint:empty {
+  display: none;
+}
+.viewer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.viewer-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--preview-bg);
+  border-radius: var(--radius);
 }
 
 /* Cards flow into columns (masonry) so a tall card never leaves empty space beside short ones. */

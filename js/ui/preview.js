@@ -13,6 +13,26 @@ const PAD = 16;
 const AUTO_PAGE_STYLE_ID = 'bill-auto-page-size';
 // Extra height on a fitted page, so rounding never pushes the last line onto a second page.
 const AUTO_PAGE_SLACK_MM = 2;
+// A bill at most this much taller than one page is a one-page bill whose page box came out a
+// hair too tall (for example height: 1123px, when A4 is 1122.5px). Some printers, notably
+// Safari on iPhone, then add a blank second page; such bills are kept to one page in print.
+const ONE_PAGE_TOLERANCE_MM = 2;
+const ONE_PAGE_STYLE_ID = 'bill-one-page-print';
+
+/** Create or update a <style> the app adds inside the bill document (last, so it wins). */
+function setBillStyle(doc, id, css) {
+  let style = doc.getElementById(id);
+  if (!css) {
+    style?.remove();
+    return;
+  }
+  if (!style) {
+    style = doc.createElement('style');
+    style.id = id;
+    doc.head.append(style);
+  }
+  style.textContent = css;
+}
 
 export class Preview {
   constructor(container) {
@@ -66,7 +86,21 @@ export class Preview {
     this.frame.style.height = `${pageH}px`;
     try {
       const doc = this.frame.contentDocument;
-      if (doc && doc.documentElement) contentH = Math.max(pageH, doc.documentElement.scrollHeight);
+      if (doc && doc.documentElement && doc.head) {
+        // Measure without our own print rule, which does not change the screen layout anyway.
+        contentH = Math.max(pageH, doc.documentElement.scrollHeight);
+        const onePage = contentH <= pageH + ONE_PAGE_TOLERANCE_MM * MM_TO_PX;
+        // Print only: the screen preview is unchanged. Half a millimetre under the page height
+        // leaves room for rounding; it only trims the bottom padding.
+        const heightMm = this.pageSize.heightMm - 0.5;
+        setBillStyle(
+          doc,
+          ONE_PAGE_STYLE_ID,
+          onePage
+            ? `@media print { html, body { height: ${heightMm}mm !important; min-height: 0 !important; max-height: ${heightMm}mm !important; overflow: hidden !important; } }`
+            : '',
+        );
+      }
     } catch {
       /* not ready */
     }
@@ -103,14 +137,8 @@ export class Preview {
       if (doc && doc.documentElement && doc.head) {
         contentH = doc.documentElement.scrollHeight;
         const heightMm = Math.ceil(contentH / MM_TO_PX) + AUTO_PAGE_SLACK_MM;
-        let style = doc.getElementById(AUTO_PAGE_STYLE_ID);
-        if (!style) {
-          style = doc.createElement('style');
-          style.id = AUTO_PAGE_STYLE_ID;
-          doc.head.append(style); // last, so it wins over the template's own @page rule
-        }
         // Margin 0: the measured height is the whole page, so page margins would not fit.
-        style.textContent = `@page { size: ${this.pageSize.widthMm}mm ${heightMm}mm; margin: 0; }`;
+        setBillStyle(doc, AUTO_PAGE_STYLE_ID, `@page { size: ${this.pageSize.widthMm}mm ${heightMm}mm; margin: 0; }`);
       }
     } catch {
       /* not ready */
@@ -124,11 +152,27 @@ export class Preview {
     this.stage.style.height = `${contentH * scale}px`;
   }
 
+  /**
+   * The bill as currently shown, including the print rules the preview added (fitted page
+   * height, one-page limit), or null before it has loaded.
+   */
+  documentHtml() {
+    try {
+      const doc = this.frame.contentDocument;
+      if (!doc || !doc.documentElement || !doc.head) return null;
+      this.fit();
+      return '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
+    } catch {
+      return null;
+    }
+  }
+
   /** Print only the bill, at the template's page size. Resolves once the dialog was opened. */
   async print() {
     const win = this.frame.contentWindow;
     if (!win) throw new Error('Preview is not ready yet.');
-    if (this.pageSize.autoHeight) this.fitAutoHeight(); // the page height matches the bill as it is now
+    // Measure again so the print rules (fitted page height, one-page limit) match the bill now.
+    this.fit();
     win.focus();
     win.print();
   }

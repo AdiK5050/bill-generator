@@ -135,6 +135,42 @@ function cleanRules(ruleList, removed) {
   }
 }
 
+// ---- Transparent in gradients ----
+// Safari on iPhone prints the transparent parts of a CSS gradient as solid black (the colour of
+// "transparent" is black with zero opacity, and its print output drops the opacity). A
+// see-through white looks the same on screen; if the opacity is dropped, it prints white.
+const SEE_THROUGH = 'rgba(255, 255, 255, 0)';
+const TRANSPARENT_RE = /\btransparent\b|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0(?:\.0*)?\s*\)/gi;
+export const GRADIENT_TRANSPARENT_WARNING =
+  'A gradient uses "transparent", which Safari on iPhone can print as solid black. The app draws it as see-through white instead, so it may print white. For an exact match, use the background colour (for example var(--page)) instead of "transparent".';
+
+/** Replace transparent colours inside gradient functions. Returns { css, changed }. */
+export function fixGradientTransparency(css) {
+  let changed = false;
+  let out = '';
+  let i = 0;
+  const startRe = /(?:repeating-)?(?:linear|radial|conic)-gradient\(/gi;
+  let m;
+  while ((m = startRe.exec(css))) {
+    // Find the matching closing parenthesis.
+    let depth = 1;
+    let j = m.index + m[0].length;
+    for (; j < css.length && depth; j++) {
+      if (css[j] === '(') depth++;
+      else if (css[j] === ')') depth--;
+    }
+    const inner = css.slice(m.index, j);
+    const fixed = inner.replace(TRANSPARENT_RE, () => {
+      changed = true;
+      return SEE_THROUGH;
+    });
+    out += css.slice(i, m.index) + fixed;
+    i = j;
+    startRe.lastIndex = j;
+  }
+  return { css: out + css.slice(i), changed };
+}
+
 // ---- Page size ----
 // "size: 80mm auto" is not valid CSS, but templates may use it to ask for a page as long as
 // the bill: the app measures the bill and sets the real height when it shows and prints it.
@@ -209,7 +245,10 @@ export function sanitizeCss(css, removed = [], warnings = null) {
     if (i >= 0) rules[i] = rules[i].replace(/\bsize\s*:[^;}]*;?\s*/i, '').replace(/\{\s*/, `{ ${marker} `);
     else rules.push(`@page { ${marker} }`);
   }
-  return rules.join('\n');
+  const fixed = fixGradientTransparency(rules.join('\n'));
+  if (fixed.changed && warnings && !warnings.includes(GRADIENT_TRANSPARENT_WARNING))
+    warnings.push(GRADIENT_TRANSPARENT_WARNING);
+  return fixed.css;
 }
 
 /** Sanitize the contents of a style="" attribute. */
@@ -224,7 +263,7 @@ export function sanitizeInlineStyle(text, removed = []) {
   const rule = sheet.cssRules[0];
   if (!rule || !rule.style) return '';
   cleanStyleDeclaration(rule.style, removed);
-  return rule.style.cssText;
+  return fixGradientTransparency(rule.style.cssText).css;
 }
 
 // ---------------- Metadata ----------------
@@ -323,10 +362,12 @@ export function sanitizeTemplate(rawHtml) {
   // 3. Sanitize body markup with DOMPurify.
   const DOMPurify = purify();
   const attrRemoved = [];
+  let inlineGradientFixed = false;
   const hook = (node, data) => {
     const name = data.attrName;
     if (name === 'style') {
       const before = data.attrValue;
+      if (fixGradientTransparency(before).changed) inlineGradientFixed = true;
       data.attrValue = sanitizeInlineStyle(before, attrRemoved);
       return;
     }
@@ -364,6 +405,8 @@ export function sanitizeTemplate(rawHtml) {
     DOMPurify.removeAllHooks();
   }
   report.removed.push(...attrRemoved);
+  if (inlineGradientFixed && !report.warnings.includes(GRADIENT_TRANSPARENT_WARNING))
+    report.warnings.push(GRADIENT_TRANSPARENT_WARNING);
   report.removed = dedupeCount(report.removed);
 
   // 4. Keep only harmless attributes from <html> and <body>.

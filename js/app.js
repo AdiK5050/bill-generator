@@ -12,6 +12,7 @@ import {
 } from './ui/bill-view.js';
 import { initTemplatesView, renderLibrary, isEditorOpen } from './ui/templates-view.js';
 import { initHistoryView, renderHistory } from './ui/history-view.js';
+import { showBillViewer } from './ui/bill-viewer.js';
 import { initSettingsView, renderSettings } from './ui/settings-view.js';
 import { applyTheme } from './settings.js';
 import { getLocal, setLocal, onChange, countDirty } from './storage.js';
@@ -104,7 +105,20 @@ async function welcome() {
 async function main() {
   applyTheme();
   const billRoot = document.getElementById('view-bill');
-  await initBillView(billRoot);
+  // Final bills open read-only in the viewer; Copy to new bill starts an editable copy.
+  const copyBill = async (id) => {
+    await openBill(id, { duplicate: true });
+    go('bill');
+  };
+  const viewBill = (id, opts = {}) =>
+    showBillViewer(id, {
+      ...opts,
+      onCopy: copyBill,
+      onChanged: () => {
+        if (currentView() === 'history') renderHistory();
+      },
+    });
+  await initBillView(billRoot, { onFinalized: (id) => viewBill(id, { autoPrint: true }) });
   await initTemplatesView(document.getElementById('view-templates'), {
     onUse: async (id) => {
       await newBill({ templateId: id });
@@ -116,14 +130,13 @@ async function main() {
     getCurrentId: () => getCurrentTemplateId(),
   });
   await initHistoryView(document.getElementById('view-history'), {
+    // Drafts open in the editor.
     onOpen: async (id) => {
       await openBill(id);
       go('bill');
     },
-    onDuplicate: async (id) => {
-      await openBill(id, { duplicate: true });
-      go('bill');
-    },
+    onView: (id) => viewBill(id),
+    onDuplicate: copyBill,
   });
   await initSettingsView(document.getElementById('view-settings'), {
     onDataChanged: () => onExternalChange(),
