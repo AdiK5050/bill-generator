@@ -503,5 +503,50 @@ export async function runAiTests() {
     ok(f.calls[3].body.messages.at(-1).content[0].text.includes('has changed'), 're-sent');
   });
 
+  await t('assistant: sends an attached photo to Claude as an image block', async () => {
+    const f = fakeFetch([{ body: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ok.' }] } }]);
+    const a = createTemplateAssistant({ provider: 'anthropic', apiKey: 'k', model: 'claude-opus-5-5', fetchImpl: f });
+    await a.send('copy this', TEMPLATE, { attachment: { mediaType: 'image/jpeg', data: 'QUJD' } });
+    const content = f.calls[0].body.messages[0].content;
+    eq(
+      content.map((c) => c.type),
+      ['text', 'image', 'text'],
+      'template, then image, then request',
+    );
+    eq(content[1].source, { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' });
+    eq(content[2].text, 'copy this');
+  });
+
+  await t('assistant: sends an attached PDF to Claude as a document block', async () => {
+    const f = fakeFetch([{ body: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ok.' }] } }]);
+    const a = createTemplateAssistant({ provider: 'anthropic', apiKey: 'k', model: 'claude-opus-5-5', fetchImpl: f });
+    await a.send('copy this', TEMPLATE, { attachment: { mediaType: 'application/pdf', data: 'JVBE' } });
+    const doc = f.calls[0].body.messages[0].content[1];
+    eq(doc, { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBE' } });
+  });
+
+  await t('assistant: sends an attached PDF to Gemini as inline data', async () => {
+    const f = fakeFetch([
+      { body: { candidates: [{ content: { role: 'model', parts: [{ text: 'Ok.' }] }, finishReason: 'STOP' }] } },
+    ]);
+    const a = createTemplateAssistant({
+      provider: 'gemini',
+      apiKey: 'k',
+      model: 'gemini-3.5-flash-lite',
+      fetchImpl: f,
+    });
+    await a.send('copy this', TEMPLATE, { attachment: { mediaType: 'application/pdf', data: 'JVBE' } });
+    eq(f.calls[0].body.contents[0].parts[1], { inlineData: { mimeType: 'application/pdf', data: 'JVBE' } });
+  });
+
+  await t('assistant: refuses an unsupported attachment type before calling the API', async () => {
+    const f = fakeFetch([]);
+    const a = createTemplateAssistant({ provider: 'anthropic', apiKey: 'k', model: 'claude-opus-5-5', fetchImpl: f });
+    await rejects(a.send('copy', TEMPLATE, { attachment: { mediaType: 'image/heic', data: 'x' } }), (e) =>
+      ok(/PNG, JPEG/.test(e.message), e.message),
+    );
+    eq(f.calls.length, 0, 'no request');
+  });
+
   return results;
 }

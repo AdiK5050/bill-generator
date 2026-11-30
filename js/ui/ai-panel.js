@@ -2,10 +2,34 @@
 // left, so the preview stays visible. It closes when you click outside it or press Escape.
 // The assistant proposes a new version of the template; the editor previews it and the user
 // applies or discards it, from the panel or from a bar above the editor. Applied changes can be undone.
-import { h, dialog, confirmDialog } from './dom.js';
+import { h, dialog, confirmDialog, pickFile, readImageAsDataUrl } from './dom.js';
 import { getActiveAi, getAiConfig, setAiConfig, PROVIDERS } from '../ai/config.js';
 import { getKeySyncState } from '../ai/key-sync.js';
-import { createTemplateAssistant, fieldChanges } from '../ai/template-assistant.js';
+import { createTemplateAssistant, fieldChanges, ATTACHMENT_TYPES } from '../ai/template-assistant.js';
+
+// Photos are downscaled to this long side before sending: enough to read small print on a bill
+// while keeping requests small (Claude downscales anything over 2576 px anyway).
+const PHOTO_MAX_SIDE = 2000;
+const PHOTO_MAX_MB = 30; // as picked, before downscaling (phone photos can be large)
+// A PDF is sent as it is. Gemini limits a whole request with inline files to 20 MB, and base64
+// adds a third, so 10 MB leaves room for the template and the conversation.
+const PDF_MAX_MB = 10;
+const DEFAULT_ATTACHMENT_REQUEST = 'Make a template that looks like this bill.';
+
+/** Read a picked file as { name, mediaType, data } with base64 data. Throws with a readable message. */
+async function readAttachment(file) {
+  if (file.type === 'application/pdf') {
+    if (file.size > PDF_MAX_MB * 1024 * 1024) throw new Error(`The PDF is larger than ${PDF_MAX_MB} MB.`);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { name: file.name, mediaType: 'application/pdf', data: btoa(binary) };
+  }
+  const dataUrl = await readImageAsDataUrl(file, PHOTO_MAX_SIDE, { maxMb: PHOTO_MAX_MB });
+  const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
+  if (!m) throw new Error('Could not read that image.');
+  return { name: file.name, mediaType: m[1], data: m[2] };
+}
 
 const TOOL_DONE = {
   read_template: 'read the template',
@@ -40,7 +64,35 @@ export function createAiPanel(host, { placeholder } = {}) {
       'Ask for a change, e.g. "Add a vehicle number field under the invoice date" or "Make the header dark green".',
     'aria-label': 'Message to the AI assistant',
   });
+  const basePlaceholder = input.placeholder;
+  let attachment = null; // { name, mediaType, data } sent with the next message
   const sendBtn = h('button', { type: 'button', class: 'btn primary', text: 'Send' });
+  const attachBtn = h('button', {
+    type: 'button',
+    class: 'btn ghost',
+    text: 'Attach',
+    title: 'Attach a photo or PDF of a bill to copy its design. You can also drop or paste it here.',
+    'aria-label': 'Attach a photo or PDF of a bill to copy its design',
+  });
+  const attachName = h('span', { class: 'ai-attachment-name' });
+  const attachNote = h('p', { class: 'muted small' });
+  const attachChip = h(
+    'div',
+    { class: 'ai-attachment', hidden: true },
+    h(
+      'div',
+      { class: 'row' },
+      attachName,
+      h('button', {
+        type: 'button',
+        class: 'btn small ghost',
+        text: 'Remove',
+        'aria-label': 'Remove the attachment',
+        onclick: () => setAttachment(null),
+      }),
+    ),
+    attachNote,
+  );
   const stopBtn = h('button', { type: 'button', class: 'btn', text: 'Stop', hidden: true });
   const undoBtn = h('button', { type: 'button', class: 'btn small ghost', text: 'Undo AI change', hidden: true });
 
@@ -99,7 +151,12 @@ export function createAiPanel(host, { placeholder } = {}) {
       },
     }),
   );
-  const composer = h('div', { class: 'ai-composer' }, input, h('div', { class: 'ai-actions' }, sendBtn, stopBtn));
+  const composer = h(
+    'div',
+    { class: 'ai-composer-wrap' },
+    attachChip,
+    h('div', { class: 'ai-composer' }, input, h('div', { class: 'ai-actions' }, attachBtn, sendBtn, stopBtn)),
+  );
 
   const el = h(
     'section',
@@ -176,8 +233,86 @@ export function createAiPanel(host, { placeholder } = {}) {
   document.addEventListener('keydown', onKeyDown);
   window.addEventListener('blur', onWindowBlur);
 
-  function addMessage(role, text) {
-    const msg = h('div', { class: `ai-msg ${role}` }, h('p', { text }));
+  function setAttachment(next) {
+    attachment = next;
+    attachChip.hidden = !next;
+    attachName.textContent = next ? `Attached: ${next.name || 'file'}` : '';
+    const who = active ? PROVIDERS[active.provider].label.replace(/ \(.*\)$/, '') : 'the AI provider';
+    attachNote.textContent = next
+      ? `Sent to ${who} with your message. Anything on it, such as a customer's name or phone number, is sent too, so cover or crop those if you can. The assistant replaces them with placeholders.`
+      : '';
+    if (!input.value.trim() && next) input.placeholder = 'Press Send to copy its design, or say what to copy.';
+    else input.placeholder = basePlaceholder;
+  }
+
+  // Attachments can be picked, dropped on the panel or pasted. Only while the composer is usable.
+  const canAttach = () => isOpen && !controller && !composer.hidden;
+
+  async function attachFile(file) {
+    if (!file || !canAttach()) return;
+    try {
+      if (!ATTACHMENT_TYPES.includes(file.type)) throw new Error('Attach a PNG, JPEG, WebP or GIF photo, or a PDF.');
+      const read = await readAttachment(file);
+      // Pasted screenshots have no useful name.
+      if (!file.name || file.name === 'image.png') read.name = 'pasted image';
+      setAttachment(read);
+      input.focus({ preventScroll: true });
+    } catch (e) {
+      addMessage('error', e.message);
+    }
+  }
+
+  async function chooseAttachment() {
+    if (!canAttach()) return;
+    attachFile(await pickFile(ATTACHMENT_TYPES.join(',')));
+  }
+
+  const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+  let dragDepth = 0; // dragenter and dragleave also fire for child elements
+  const endDrag = () => {
+    dragDepth = 0;
+    el.classList.remove('drop-target');
+  };
+  el.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e) || !canAttach()) return;
+    e.preventDefault();
+    dragDepth++;
+    el.classList.add('drop-target');
+  });
+  el.addEventListener('dragover', (e) => {
+    if (!hasFiles(e) || !canAttach()) return;
+    e.preventDefault(); // allows the drop
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  el.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) el.classList.remove('drop-target');
+  });
+  el.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    // Never let the browser open the file in place of the app.
+    e.preventDefault();
+    endDrag();
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 1) addMessage('status', 'Only one file can be attached; using the first one.');
+    attachFile(files[0]);
+  });
+  // Paste anywhere in the panel. Pasting plain text into the message box works as usual.
+  el.addEventListener('paste', (e) => {
+    const file = Array.from(e.clipboardData?.files || [])[0];
+    if (!file || !canAttach()) return;
+    e.preventDefault();
+    attachFile(file);
+  });
+
+  function addMessage(role, text, note) {
+    const msg = h(
+      'div',
+      { class: `ai-msg ${role}` },
+      h('p', { text }),
+      note ? h('p', { class: 'small', text: note }) : null,
+    );
     log.append(msg);
     log.hidden = false;
     log.scrollTop = log.scrollHeight;
@@ -212,6 +347,7 @@ export function createAiPanel(host, { placeholder } = {}) {
 
   function setBusy(busy) {
     sendBtn.hidden = busy;
+    attachBtn.disabled = busy;
     stopBtn.hidden = !busy;
     input.disabled = busy;
     syncUi();
@@ -288,7 +424,7 @@ export function createAiPanel(host, { placeholder } = {}) {
           text: `Your request and the template's HTML are sent to ${gemini ? 'Google (Gemini)' : 'Anthropic (Claude)'} using your API key. Usage is billed to your account with them.`,
         }),
         h('p', {
-          text: 'Only the template is sent, never your saved bills or customers. The template preview here uses made-up sample values. Avoid typing personal details into your messages.',
+          text: 'Only the template is sent, never your saved bills or customers. The template preview here uses made-up sample values. Avoid typing personal details into your messages. If you attach a photo or PDF of a bill, it is sent as it is, including any customer details on it.',
         }),
         gemini
           ? h('p', {
@@ -312,7 +448,8 @@ export function createAiPanel(host, { placeholder } = {}) {
   }
 
   async function send() {
-    const text = input.value.trim();
+    const sending = attachment;
+    const text = input.value.trim() || (sending ? DEFAULT_ATTACHMENT_REQUEST : '');
     if (!text || controller) return;
     await refreshStatus();
     const ai = active;
@@ -320,8 +457,9 @@ export function createAiPanel(host, { placeholder } = {}) {
     if (!(await confirmNotice(ai))) return;
     if (proposal) clearProposal(); // a new request replaces a pending proposal
     if (!assistant) assistant = createTemplateAssistant(ai);
-    addMessage('user', text);
+    addMessage('user', text, sending ? `Attached: ${sending.name || 'file'}` : null);
     input.value = '';
+    setAttachment(null);
     const working = addMessage('status', 'Working... 0 s');
     // A live timer and the last tool used, so a slow model does not look frozen.
     const started = Date.now();
@@ -338,6 +476,7 @@ export function createAiPanel(host, { placeholder } = {}) {
     try {
       const res = await assistant.send(text, base, {
         signal: controller.signal,
+        attachment: sending,
         onStep: (step, calls) => {
           const did = [...new Set(calls.map((c) => TOOL_DONE[c.name] || 'used a tool'))].join(' and ');
           doing = `It ${did}; now reviewing the result (step ${step + 1}).`;
@@ -351,6 +490,8 @@ export function createAiPanel(host, { placeholder } = {}) {
       working.remove();
       if (e.kind === 'aborted') addMessage('status', 'Stopped.');
       else addMessage('error', e.message);
+      // Keep the file so the user can try again without picking it again.
+      if (sending && !attachment) setAttachment(sending);
       if (e.kind === 'auth') setupNote.hidden = false;
     } finally {
       clearInterval(timer);
@@ -361,6 +502,7 @@ export function createAiPanel(host, { placeholder } = {}) {
   }
 
   sendBtn.addEventListener('click', send);
+  attachBtn.addEventListener('click', chooseAttachment);
   stopBtn.addEventListener('click', () => controller?.abort());
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {

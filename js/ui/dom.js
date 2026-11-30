@@ -154,10 +154,13 @@ export function pickFile(accept) {
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
-/** Read an image as a data: URI, downscaling large images so bills and backups stay small. */
-export async function readImageAsDataUrl(file, maxSide = 800) {
+/**
+ * Read an image as a data: URI, downscaling large images so bills and backups stay small.
+ * maxMb limits the file as picked, before downscaling.
+ */
+export async function readImageAsDataUrl(file, maxSide = 800, { maxMb = 10 } = {}) {
   if (!IMAGE_TYPES.includes(file.type)) throw new Error('Use a PNG, JPEG, WebP or GIF image.');
-  if (file.size > 10 * 1024 * 1024) throw new Error('Image is larger than 10 MB.');
+  if (file.size > maxMb * 1024 * 1024) throw new Error(`Image is larger than ${maxMb} MB.`);
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => {

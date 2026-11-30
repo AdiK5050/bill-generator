@@ -906,11 +906,52 @@ select.input {
 .ai-proposal-editor {
   margin: 0 0 12px;
 }
+.ai-drawer.drop-target {
+  outline: 3px dashed var(--accent);
+  outline-offset: -8px;
+}
+.ai-drawer.drop-target::after {
+  content: 'Drop a photo or PDF of a bill';
+  position: absolute;
+  inset: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+  pointer-events: none;
+}
+.ai-composer-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+}
 .ai-composer {
   display: flex;
   gap: 8px;
   align-items: flex-end;
-  margin-top: auto;
+}
+.ai-attachment {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.ai-attachment .row {
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.ai-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+.ai-attachment p {
+  margin: 4px 0 0;
 }
 .ai-input {
   flex: 1;
