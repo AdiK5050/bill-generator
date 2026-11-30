@@ -15,6 +15,10 @@ const PHOTO_MAX_MB = 30; // as picked, before downscaling (phone photos can be l
 // adds a third, so 10 MB leaves room for the template and the conversation.
 const PDF_MAX_MB = 10;
 const DEFAULT_ATTACHMENT_REQUEST = 'Make a template that looks like this bill.';
+// Every file stays in the conversation and is sent again with each later message. Past this many
+// base64 characters of files, a new file starts a new conversation, so requests stay under
+// Gemini's 20 MB inline limit (one 10 MB PDF is about 13.4 MB as base64).
+const CONVERSATION_FILE_BUDGET = 14 * 1024 * 1024;
 
 /** Read a picked file as { name, mediaType, data } with base64 data. Throws with a readable message. */
 async function readAttachment(file) {
@@ -25,7 +29,8 @@ async function readAttachment(file) {
     for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     return { name: file.name, mediaType: 'application/pdf', data: btoa(binary) };
   }
-  const dataUrl = await readImageAsDataUrl(file, PHOTO_MAX_SIDE, { maxMb: PHOTO_MAX_MB });
+  // Always JPEG: a 2000 px photo as PNG can pass Claude's 10 MB per-image limit.
+  const dataUrl = await readImageAsDataUrl(file, PHOTO_MAX_SIDE, { maxMb: PHOTO_MAX_MB, jpeg: true });
   const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
   if (!m) throw new Error('Could not read that image.');
   return { name: file.name, mediaType: m[1], data: m[2] };
@@ -66,6 +71,8 @@ export function createAiPanel(host, { placeholder } = {}) {
   });
   const basePlaceholder = input.placeholder;
   let attachment = null; // { name, mediaType, data } sent with the next message
+  let readingFile = 0; // id of the file being read; 0 when none
+  let fileChars = 0; // base64 characters of files in the current conversation
   const sendBtn = h('button', { type: 'button', class: 'btn primary', text: 'Send' });
   const attachBtn = h('button', {
     type: 'button',
@@ -248,17 +255,29 @@ export function createAiPanel(host, { placeholder } = {}) {
   // Attachments can be picked, dropped on the panel or pasted. Only while the composer is usable.
   const canAttach = () => isOpen && !controller && !composer.hidden;
 
+  let readCounter = 0;
   async function attachFile(file) {
     if (!file || !canAttach()) return;
+    // Reading a large photo takes a moment. Send waits for it, and if another file arrives
+    // meanwhile, only the latest one is kept.
+    const id = ++readCounter;
+    readingFile = id;
+    setBusy(false);
     try {
       if (!ATTACHMENT_TYPES.includes(file.type)) throw new Error('Attach a PNG, JPEG, WebP or GIF photo, or a PDF.');
       const read = await readAttachment(file);
+      if (readingFile !== id) return;
       // Pasted screenshots have no useful name.
       if (!file.name || file.name === 'image.png') read.name = 'pasted image';
       setAttachment(read);
       input.focus({ preventScroll: true });
     } catch (e) {
-      addMessage('error', e.message);
+      if (readingFile === id) addMessage('error', e.message);
+    } finally {
+      if (readingFile === id) {
+        readingFile = 0;
+        setBusy(false);
+      }
     }
   }
 
@@ -289,15 +308,30 @@ export function createAiPanel(host, { placeholder } = {}) {
     dragDepth = Math.max(0, dragDepth - 1);
     if (!dragDepth) el.classList.remove('drop-target');
   });
-  el.addEventListener('drop', (e) => {
+  // A file dropped anywhere on the editor page is attached too, opening the panel. Without this,
+  // a drop that misses the panel makes the browser open the file in place of the app, losing
+  // unsaved edits.
+  const onDocDragOver = (e) => {
     if (!hasFiles(e)) return;
-    // Never let the browser open the file in place of the app.
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+  const onDocDrop = (e) => {
+    if (!hasFiles(e)) return;
     e.preventDefault();
     endDrag();
+    if (controller) {
+      addMessage('status', 'Wait for the assistant to finish, then add the file.');
+      return;
+    }
+    if (!isOpen) open();
+    if (composer.hidden) return; // no API key; the panel shows how to add one
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 1) addMessage('status', 'Only one file can be attached; using the first one.');
     attachFile(files[0]);
-  });
+  };
+  document.addEventListener('dragover', onDocDragOver);
+  document.addEventListener('drop', onDocDrop);
   // Paste anywhere in the panel. Pasting plain text into the message box works as usual.
   el.addEventListener('paste', (e) => {
     const file = Array.from(e.clipboardData?.files || [])[0];
@@ -347,6 +381,7 @@ export function createAiPanel(host, { placeholder } = {}) {
 
   function setBusy(busy) {
     sendBtn.hidden = busy;
+    sendBtn.disabled = Boolean(readingFile);
     attachBtn.disabled = busy;
     stopBtn.hidden = !busy;
     input.disabled = busy;
@@ -450,13 +485,23 @@ export function createAiPanel(host, { placeholder } = {}) {
   async function send() {
     const sending = attachment;
     const text = input.value.trim() || (sending ? DEFAULT_ATTACHMENT_REQUEST : '');
-    if (!text || controller) return;
+    if (!text || controller || readingFile) return;
     await refreshStatus();
     const ai = active;
     if (!ai) return;
     if (!(await confirmNotice(ai))) return;
     if (proposal) clearProposal(); // a new request replaces a pending proposal
-    if (!assistant) assistant = createTemplateAssistant(ai);
+    if (assistant && sending && fileChars && fileChars + sending.data.length > CONVERSATION_FILE_BUDGET) {
+      assistant = null;
+      addMessage(
+        'status',
+        'Started a new conversation with the assistant so this file fits in one request. It still sees the current template.',
+      );
+    }
+    if (!assistant) {
+      assistant = createTemplateAssistant(ai);
+      fileChars = 0;
+    }
     addMessage('user', text, sending ? `Attached: ${sending.name || 'file'}` : null);
     input.value = '';
     setAttachment(null);
@@ -484,6 +529,8 @@ export function createAiPanel(host, { placeholder } = {}) {
         },
       });
       working.remove();
+      // The file is now part of the conversation (a failed turn is rolled back, so not counted).
+      if (sending) fileChars += sending.data.length;
       addMessage('assistant', res.text || (res.draft ? 'Here is the proposed change.' : 'Done.'));
       if (res.draft) showProposal(res.draft, base);
     } catch (e) {
@@ -540,6 +587,8 @@ export function createAiPanel(host, { placeholder } = {}) {
       window.removeEventListener('ai-config-changed', onConfigChanged);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('dragover', onDocDragOver);
+      document.removeEventListener('drop', onDocDrop);
       window.removeEventListener('blur', onWindowBlur);
     },
   };
