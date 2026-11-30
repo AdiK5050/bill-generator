@@ -51,7 +51,8 @@ export function createSession({ provider, apiKey, model, system, tools, fetchImp
   return {
     /**
      * Send one user turn and run tools until the model finishes.
-     * parts: [{ type: 'text', text } | { type: 'image', mediaType, data }] (data is base64).
+     * parts: [{ type: 'text', text } | { type: 'image' | 'document', mediaType, data }]
+     * (data is base64; a document is a PDF).
      * runTool(name, input) returns a string (or throws; the error text goes back to the model).
      * Resolves { text, steps }.
      */
@@ -206,8 +207,8 @@ const anthropicAdapter = {
     return {
       role: 'user',
       content: parts.map((p) =>
-        p.type === 'image'
-          ? { type: 'image', source: { type: 'base64', media_type: p.mediaType, data: p.data } }
+        p.type === 'image' || p.type === 'document'
+          ? { type: p.type, source: { type: 'base64', media_type: p.mediaType, data: p.data } }
           : { type: 'text', text: p.text },
       ),
     };
@@ -283,7 +284,9 @@ const geminiAdapter = {
     return {
       role: 'user',
       parts: parts.map((p) =>
-        p.type === 'image' ? { inlineData: { mimeType: p.mediaType, data: p.data } } : { text: p.text },
+        p.type === 'image' || p.type === 'document'
+          ? { inlineData: { mimeType: p.mediaType, data: p.data } }
+          : { text: p.text },
       ),
     };
   },
