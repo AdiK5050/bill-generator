@@ -17,6 +17,7 @@ import {
   fieldChanges,
   createTemplateAssistant,
   checkReport,
+  profileNote,
   TOOLS,
 } from '../js/ai/template-assistant.js';
 
@@ -501,6 +502,30 @@ export async function runAiTests() {
     // The user discarded and edited by hand: the template is sent again.
     await a.send('look again', TEMPLATE + '\n');
     ok(f.calls[3].body.messages.at(-1).content[0].text.includes('has changed'), 're-sent');
+  });
+
+  await t('assistant: profile note lists field names only', async () => {
+    eq(profileNote(undefined), null);
+    eq(profileNote([]), '<business_profile>\nSaved fields: none\n</business_profile>');
+    eq(
+      profileNote(['business_name', 'business_logo', 'customer_name', 'business_logo', 'x']),
+      '<business_profile>\nSaved fields: business_logo, business_name\n</business_profile>',
+    );
+  });
+
+  await t('assistant: sends the profile field names only when they change', async () => {
+    const reply = { body: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ok.' }] } };
+    const f = fakeFetch([reply, reply, reply]);
+    const a = createTemplateAssistant({ provider: 'anthropic', apiKey: 'k', model: 'claude-opus-5-5', fetchImpl: f });
+    await a.send('hi', TEMPLATE, { profileFields: ['business_name', 'business_logo'] });
+    const first = f.calls[0].body.messages[0].content.map((c) => c.text);
+    ok(first[0].includes('Saved fields: business_logo, business_name'), 'profile sent first');
+    ok(!first[0].includes('data:'), 'no values');
+    await a.send('again', TEMPLATE, { profileFields: ['business_logo', 'business_name'] });
+    eq(f.calls[1].body.messages.at(-1).content.length, 1, 'same list not re-sent');
+    await a.send('logo removed', TEMPLATE, { profileFields: ['business_name'] });
+    ok(f.calls[2].body.messages.at(-1).content[0].text.includes('Saved fields: business_name\n'), 're-sent on change');
+    ok(f.calls[0].body.system[0].text.includes('<business_profile>'), 'system prompt explains the note');
   });
 
   await t('assistant: sends an attached photo to Claude as an image block', async () => {

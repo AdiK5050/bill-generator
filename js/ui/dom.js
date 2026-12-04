@@ -156,9 +156,10 @@ const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
 /**
  * Read an image as a data: URI, downscaling large images so bills and backups stay small.
- * maxMb limits the file as picked, before downscaling.
+ * maxMb limits the file as picked, before downscaling. jpeg: true always encodes as JPEG on a
+ * white background (much smaller than PNG for photos; loses transparency).
  */
-export async function readImageAsDataUrl(file, maxSide = 800, { maxMb = 10 } = {}) {
+export async function readImageAsDataUrl(file, maxSide = 800, { maxMb = 10, jpeg = false } = {}) {
   if (!IMAGE_TYPES.includes(file.type)) throw new Error('Use a PNG, JPEG, WebP or GIF image.');
   if (file.size > maxMb * 1024 * 1024) throw new Error(`Image is larger than ${maxMb} MB.`);
   const url = URL.createObjectURL(file);
@@ -175,9 +176,15 @@ export async function readImageAsDataUrl(file, maxSide = 800, { maxMb = 10 } = {
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = hgt;
-    canvas.getContext('2d').drawImage(img, 0, 0, w, hgt);
+    const ctx = canvas.getContext('2d');
+    if (jpeg) {
+      // JPEG has no transparency; without a fill, see-through parts would turn black.
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, hgt);
+    }
+    ctx.drawImage(img, 0, 0, w, hgt);
     // PNG keeps transparency for logos and signatures; JPEG for photos.
-    return file.type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.88) : canvas.toDataURL('image/png');
+    return jpeg || file.type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.88) : canvas.toDataURL('image/png');
   } finally {
     URL.revokeObjectURL(url);
   }
