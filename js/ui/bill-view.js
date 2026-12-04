@@ -15,6 +15,9 @@ const state = {
   template: null,
   settings: null,
   dirtySinceSave: false,
+  // The business profile as last applied to this bill, so a later change in Settings can
+  // update the fields that still hold the old profile value (and leave hand edits alone).
+  profileSeen: null,
 };
 
 let els = null;
@@ -109,6 +112,7 @@ export async function initBillView(root, { onFinalized } = {}) {
       billId: draft.billId || null,
       templateId: draft.templateId || DEFAULT_TEMPLATE_ID,
       input: draft.input,
+      profileSeen: draft.profileSeen || null,
     });
     try {
       await loadCurrentTemplate();
@@ -164,24 +168,50 @@ async function loadCurrentTemplate() {
   updatePreview();
 }
 
+/** The filled-in business_ values of a profile. */
+function profileValues(profile) {
+  const out = {};
+  for (const [k, v] of Object.entries(profile || {})) if (k.startsWith('business_') && v) out[k] = v;
+  return out;
+}
+
 /**
- * Fill business_ fields from the saved business profile, but only fields this bill has never
- * had: a profile saved after the bill was started, or a template that adds a business field.
- * A field the user cleared on purpose (an empty string) is left alone, and so is anything on a
- * saved bill that already has a value.
+ * Bring the bill's business_ fields in line with the saved business profile:
+ * - A field that still holds the value the profile had when last applied follows the profile:
+ *   it takes the new value, or is cleared when the value was removed from the profile.
+ * - A field this bill has never had is filled from the profile (a profile saved after the bill
+ *   was started, or a template that adds a business field).
+ * Anything the user typed or cleared on the bill itself is left alone.
  */
 async function applyProfile() {
-  const profile = await getProfile();
+  const profile = profileValues(await getProfile());
+  const values = state.input.values;
+  const seen = state.profileSeen;
   let changed = false;
+  let replaced = false;
+  if (seen) {
+    for (const k of new Set([...Object.keys(seen), ...Object.keys(profile)])) {
+      if (values[k] === undefined || values[k] !== seen[k] || profile[k] === seen[k]) continue;
+      if (profile[k]) values[k] = profile[k];
+      else delete values[k]; // removed from the profile; a later profile value fills it again
+      changed = replaced = true;
+    }
+  }
   for (const f of state.template.parsed.fields) {
     if (f.isItem || !f.name.startsWith('business_') || !profile[f.name]) continue;
-    const current = state.input.values[f.name];
-    if (current === undefined) {
-      state.input.values[f.name] = profile[f.name];
+    if (values[f.name] === undefined) {
+      values[f.name] = profile[f.name];
       changed = true;
     }
   }
-  if (changed) saveDraft();
+  const seenChanged = JSON.stringify(seen) !== JSON.stringify(profile);
+  state.profileSeen = profile;
+  // A saved draft now differs from what is stored, so say so (as with any other edit).
+  if (replaced && state.billId) {
+    state.dirtySinceSave = true;
+    setStatus('Unsaved changes');
+  }
+  if (changed || seenChanged) saveDraft();
 }
 
 /** Fill empty fields from template defaults. */
@@ -204,7 +234,12 @@ function rebuildForm() {
 }
 
 const saveDraft = debounce(() => {
-  setLocal('draft', { billId: state.billId, templateId: state.templateId, input: state.input }).catch(console.error);
+  setLocal('draft', {
+    billId: state.billId,
+    templateId: state.templateId,
+    input: state.input,
+    profileSeen: state.profileSeen,
+  }).catch(console.error);
 }, 400);
 
 const updatePreviewSoon = debounce(() => updatePreview(), 150);
@@ -259,9 +294,14 @@ export async function newBill({ confirm = true, templateId } = {}) {
   if (templateId) state.templateId = templateId;
   else if (state.template?.fromSnapshot) state.templateId = DEFAULT_TEMPLATE_ID; // its template is gone
   state.input = {
-    values: { ...profile, invoice_date: todayIso(), invoice_number: formatInvoiceNumber(state.settings) },
+    values: {
+      ...profileValues(profile),
+      invoice_date: todayIso(),
+      invoice_number: formatInvoiceNumber(state.settings),
+    },
     items: [{}],
   };
+  state.profileSeen = profileValues(profile);
   state.dirtySinceSave = false;
   await loadCurrentTemplate();
   setStatus('New bill');
@@ -282,6 +322,8 @@ export async function openBill(id, { duplicate = false } = {}) {
   state.settings = await getSettings();
   state.input = structuredClone(rec.input);
   state.templateId = rec.templateId;
+  // Fields that match today's profile follow later profile changes; older values stay.
+  state.profileSeen = profileValues(await getProfile());
   if (duplicate) {
     state.billId = null;
     state.input.values.invoice_number = formatInvoiceNumber(state.settings);

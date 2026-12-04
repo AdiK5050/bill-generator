@@ -5,6 +5,7 @@
 import { h, dialog, confirmDialog, pickFile, readImageAsDataUrl } from './dom.js';
 import { getActiveAi, getAiConfig, setAiConfig, PROVIDERS } from '../ai/config.js';
 import { getKeySyncState } from '../ai/key-sync.js';
+import { getProfile } from '../settings.js';
 import { createTemplateAssistant, fieldChanges, ATTACHMENT_TYPES } from '../ai/template-assistant.js';
 
 // Photos are downscaled to this long side before sending: enough to read small print on a bill
@@ -459,7 +460,7 @@ export function createAiPanel(host, { placeholder } = {}) {
           text: `Your request and the template's HTML are sent to ${gemini ? 'Google (Gemini)' : 'Anthropic (Claude)'} using your API key. Usage is billed to your account with them.`,
         }),
         h('p', {
-          text: 'Only the template is sent, never your saved bills or customers. The template preview here uses made-up sample values. Avoid typing personal details into your messages. If you attach a photo or PDF of a bill, it is sent as it is, including any customer details on it.',
+          text: 'Only the template is sent, plus the names of the business profile fields you have filled in (not what they contain), never your saved bills or customers. The template preview here uses made-up sample values. Avoid typing personal details into your messages. If you attach a photo or PDF of a bill, it is sent as it is, including any customer details on it.',
         }),
         gemini
           ? h('p', {
@@ -519,9 +520,13 @@ export function createAiPanel(host, { placeholder } = {}) {
     setBusy(true);
     const base = host.getHtml();
     try {
+      // Only the names of the filled-in profile fields go to the model, never their values.
+      const profile = await getProfile();
+      const profileFields = Object.keys(profile).filter((k) => profile[k]);
       const res = await assistant.send(text, base, {
         signal: controller.signal,
         attachment: sending,
+        profileFields,
         onStep: (step, calls) => {
           const did = [...new Set(calls.map((c) => TOOL_DONE[c.name] || 'used a tool'))].join(' and ');
           doing = `It ${did}; now reviewing the result (step ${step + 1}).`;

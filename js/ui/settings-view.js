@@ -804,8 +804,8 @@ function aiSection(cfg, account) {
     h('p', {
       class: 'muted small',
       text: signedIn
-        ? 'A key kept on this device never leaves it. A key kept on all your devices is encrypted on this device before it is synced, so your server only stores scrambled data. Keys are never included in backup files. The assistant sends only the template and your request, never your bills or customers.'
-        : 'Your key is stored only on this device and is never included in backup files. The assistant sends only the template and your request, never your bills or customers.',
+        ? 'A key kept on this device never leaves it. A key kept on all your devices is encrypted on this device before it is synced, so your server only stores scrambled data. Keys are never included in backup files. The assistant sends only the template, your request and which business profile fields are filled in (not their contents), never your bills or customers.'
+        : 'Your key is stored only on this device and is never included in backup files. The assistant sends only the template, your request and which business profile fields are filled in (not their contents), never your bills or customers.',
     }),
     info,
     h(
